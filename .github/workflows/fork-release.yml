@@ -1,0 +1,69 @@
+# Fork-only: builds the native binaries of this branch and attaches them to a GitHub release named
+# after the tag. It publishes nothing to npm, crates.io or Homebrew. The tag prefix `fork-v` keeps
+# release.yml (tags `v*`) from running.
+name: Fork release
+on:
+  push:
+    tags: ['fork-v*']
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest,    target: x86_64-unknown-linux-musl,  npm: linux-x64 }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, npm: linux-arm64 }
+          - { os: macos-15-intel,   target: x86_64-apple-darwin,        npm: darwin-x64 }
+          - { os: macos-15-intel,   target: aarch64-apple-darwin,       npm: darwin-arm64, cross: true }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # the stable branch on 2026-11-29
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - name: Install musl tools
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo build --release --bin everystate --target ${{ matrix.target }}
+      - name: Smoke test
+        if: ${{ !matrix.cross }}
+        shell: bash
+        run: |
+          set +e
+          target/${{ matrix.target }}/release/everystate examples/Counter.tla
+          test $? -eq 12 || exit 1
+          target/${{ matrix.target }}/release/everystate -continue -deadlock examples/Counter.tla > out.txt
+          test $? -eq 0 && grep -q 'Model checking completed' out.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: everystate-${{ matrix.npm }}
+          path: target/${{ matrix.target }}/release/everystate
+          if-no-files-found: error
+
+  release:
+    needs: build
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: artifacts
+      - name: Attach the binaries to a GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir dist
+          for dir in artifacts/everystate-*; do
+            name=$(basename "$dir")
+            chmod 755 "$dir"/*
+            (cd "$dir" && tar czf "../../dist/$name.tar.gz" *)
+          done
+          (cd dist && sha256sum *.tar.gz > SHA256SUMS)
+          cat dist/SHA256SUMS
+          gh release create "$TAG" dist/* -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --prerelease \
+            --notes "Fork build of $GITHUB_SHA: everystate with -continue (mattzcarey/everystate#145). Not an upstream release."
