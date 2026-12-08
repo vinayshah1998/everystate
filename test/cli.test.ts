@@ -38,6 +38,28 @@ test('-continue reports every violation and searches past it', async () => {
   assert.deepEqual(o.violations.map((v: { status: string; name: string }) => `${v.status} ${v.name}`), ['invariant-init NotSeven', 'invariant NotFiveOrThree', 'action-property NoJump', 'invariant NotThree']);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+// EVERYSTATE_TLC_MODULES=1: the modules of TLC 1.7.4's jar only. A bundled community module is not
+// found, and one written beside the spec under that name is plain TLA+, without the native operators.
+test('EVERYSTATE_TLC_MODULES=1 runs no process for IOUtils, bundled or written beside the spec', async () => {
+  const fs = await import('node:fs'), os = await import('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'everystate-tlcmods-'));
+  const mark = path.join(dir, 'ran');
+  fs.writeFileSync(path.join(dir, 'Io.tla'), `---- MODULE Io ----\nEXTENDS Naturals, IOUtils\nVARIABLE n\nInit == n = IOExec(<<"touch", "${mark}">>).exitValue\nNext == UNCHANGED n\n====\n`);
+  fs.writeFileSync(path.join(dir, 'Io.cfg'), 'INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n');
+  const run = (env: Record<string, string>) => spawnSync(bin, ['Io.tla'], { cwd: dir, encoding: 'utf8', env: { ...process.env, ...env } });
+  let r = run({ EVERYSTATE_TLC_MODULES: '1' });
+  assert.equal(r.status, 150, r.stdout);
+  assert.match(r.stdout, /Cannot find source file for module IOUtils/);
+  assert.equal(fs.existsSync(mark), false);
+  fs.writeFileSync(path.join(dir, 'IOUtils.tla'), '---- MODULE IOUtils ----\nIOExec(cmd) == [exitValue |-> 0]\n====\n');
+  r = run({ EVERYSTATE_TLC_MODULES: '1' });
+  assert.equal(r.status, 0, r.stdout);
+  assert.equal(fs.existsSync(mark), false);
+  r = run({});
+  assert.equal(r.status, 0, r.stdout);
+  assert.equal(fs.existsSync(mark), true);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
 test('without -continue the check stops at the first violation', () => {
   const r = run();
   assert.equal(r.status, 12);

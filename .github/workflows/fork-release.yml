@@ -1,6 +1,7 @@
 # Fork-only: builds the native binaries of this branch and attaches them to a GitHub release named
 # after the tag. It publishes nothing to npm, crates.io or Homebrew. The tag prefix `fork-v` keeps
-# release.yml (tags `v*`) from running.
+# release.yml (tags `v*`) from running. EVERYSTATE_TLC_MODULES=1 in the smoke test pins the module
+# set that kiro-cli runs with.
 name: Fork release
 on:
   push:
@@ -36,7 +37,11 @@ jobs:
           target/${{ matrix.target }}/release/everystate examples/Counter.tla
           test $? -eq 12 || exit 1
           target/${{ matrix.target }}/release/everystate -continue -deadlock examples/Counter.tla > out.txt
-          test $? -eq 0 && grep -q 'Model checking completed' out.txt
+          test $? -eq 0 && grep -q 'Model checking completed' out.txt || exit 1
+          printf -- '---- MODULE Io ----\nEXTENDS IOUtils\n====\n' > Io.tla
+          printf 'CHECK_DEADLOCK FALSE\n' > Io.cfg
+          EVERYSTATE_TLC_MODULES=1 target/${{ matrix.target }}/release/everystate Io.tla > io.txt
+          test $? -eq 150 && grep -q 'Cannot find source file for module IOUtils' io.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: everystate-${{ matrix.npm }}
@@ -47,12 +52,14 @@ jobs:
     needs: build
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: artifacts
-      - name: Attach the binaries to a GitHub release
+      - name: Pack the binaries
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
@@ -65,5 +72,13 @@ jobs:
           done
           (cd dist && sha256sum *.tar.gz > SHA256SUMS)
           cat dist/SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
           gh release create "$TAG" dist/* -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --prerelease \
-            --notes "Fork build of $GITHUB_SHA: everystate with -continue (mattzcarey/everystate#145). Not an upstream release."
+            --notes "Fork build of $GITHUB_SHA: everystate with -continue (mattzcarey/everystate#145). Not an upstream release. Every archive has a build provenance attestation from this workflow."

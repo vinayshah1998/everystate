@@ -218,7 +218,7 @@ pub extern "C" fn es_result_len() -> usize {
 fn setup(root: &str, cfg_text: &str) -> R<crate::model::Model> {
     let cfg = crate::cfg::parse_config(cfg_text)?;
     let resolve: crate::modules::SourceResolver = Box::new(|name: &str| {
-        MODULES.with(|m| m.borrow().get(name).cloned()).or_else(|| crate::bundled::BUNDLED.iter().find(|(n, _)| *n == name).map(|(_, s)| s.to_string()))
+        MODULES.with(|m| m.borrow().get(name).cloned()).or_else(|| crate::stdlib::bundled(name).map(|s| s.to_string()))
     });
     crate::model::build_model(root, resolve, &cfg, Rc::new(WasmHost))
 }

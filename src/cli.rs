@@ -503,7 +503,7 @@ pub fn file_resolver(host: HostRef, dirs: Vec<String>, parsed: Rc<RefCell<Vec<St
                 }
             }
         }
-        crate::bundled::BUNDLED.iter().find(|(n, _)| *n == name).map(|(_, s)| s.to_string())
+        crate::stdlib::bundled(name).map(|s| s.to_string())
     })
 }
 

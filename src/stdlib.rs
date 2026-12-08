@@ -1975,8 +1975,27 @@ fn overrides() -> Vec<Ov> {
     v
 }
 
+/// `EVERYSTATE_TLC_MODULES=1`: the modules TLC 1.7.4's tla2tools.jar ships, and nothing more. Of the
+/// bundled modules only these two are found, and no community module gets its native operators, so a
+/// spec can read no file, run no process and see no environment variable.
+pub fn tlc_modules_only() -> bool {
+    std::env::var("EVERYSTATE_TLC_MODULES").is_ok_and(|v| v == "1")
+}
+const TLC_BUNDLED: &[&str] = &["RealTime", "Toolbox"];
+/// A bundled module's source, unless `tlc_modules_only` leaves it out.
+pub fn bundled(name: &str) -> Option<&'static str> {
+    if tlc_modules_only() && !TLC_BUNDLED.contains(&name) {
+        return None;
+    }
+    crate::bundled::BUNDLED.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)
+}
+
 /// Replaces the TLA+ definitions of loaded community modules by their native implementations.
 pub fn apply_overrides(loader: &Loader) {
+    // (every override here is a community module's: TLC 1.7.4 has none of them)
+    if tlc_modules_only() {
+        return;
+    }
     for (mname, op, ops, lazy, f) in overrides().into_iter().chain(crate::community::overrides()) {
         if let Some(m) = loader.modules.get(&name(mname)) {
             if let Some(Sym::Def(d)) = m.syms.get(name(op)) {
