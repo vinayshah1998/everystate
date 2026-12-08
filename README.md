@@ -304,6 +304,7 @@ everystate [options] SPEC[.tla]
   -tool            TLC's machine-readable message framing
   -dump dot,actionlabels FILE   write the state graph
   -workers N|auto  search with N threads
+  -continue        go on after an invariant or action property is violated (one worker)
   -coverage N      print TLC's coverage statistics of the actions at the end of the check
   -store sqlite:FILE   keep the states in a SQLite database (a build with --features sqlite)
   -DTLA-Library=DIR[:DIR...]   more directories to look for modules in, after the spec's own

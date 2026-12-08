@@ -14,10 +14,34 @@ test('an unknown option is an error', () => {
   assert.equal(r.status, 1);
   assert.match(r.stdout, /^Error: Error: unrecognized option: -bogus\n/);
 });
-test('-continue is reported as unsupported', () => {
-  const r = run('-continue');
+// -continue, as TLC 1.7.4 prints it (T/Worker.java): each violation once, the first property a state or
+// a step breaks, the states after a violating one still searched, then the completion line and status 0.
+test('-continue reports every violation and searches past it', async () => {
+  const fs = await import('node:fs'), os = await import('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'everystate-continue-'));
+  fs.writeFileSync(path.join(dir, 'Cont.tla'), "---- MODULE Cont ----\nEXTENDS Naturals\nVARIABLE n\nInit == n \\in {0, 7}\nUp == n < 9 /\\ n' = n + 1\nJump == n = 1 /\\ n' = 5\nNext == Up \\/ Jump\nSpec == Init /\\ [][Next]_n\nNotThree == n /= 3\nNotFiveOrThree == n /= 5 /\\ n /= 3\nNotSeven == n /= 7\nNoJump == [][n' /= n + 4]_n\nSmallSteps == [][n' - n < 2]_n\n====\n");
+  fs.writeFileSync(path.join(dir, 'Cont.cfg'), 'SPECIFICATION Spec\nINVARIANT NotThree\nINVARIANT NotFiveOrThree\nINVARIANT NotSeven\nPROPERTY NoJump\nPROPERTY SmallSteps\nCHECK_DEADLOCK FALSE\n');
+  const r = spawnSync(bin, ['-continue', '-deadlock', '-dump', 'dot', 'g.dot', 'Cont.tla'], { cwd: dir, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stdout);
+  const errors = r.stdout.split('\n').filter((l) => l.startsWith('Error: ') && !l.startsWith('Error: The behavior'));
+  assert.deepEqual(errors, [
+    'Error: Invariant NotSeven is violated by the initial state:',
+    'Error: Invariant NotFiveOrThree is violated.',
+    'Error: Action property NoJump is violated.',
+    'Error: Invariant NotThree is violated.',
+  ]);
+  assert.match(r.stdout, /Model checking completed\. No error has been found\.[^]*12 states generated, 10 distinct states found, 0 states left on queue\./);
+  assert.equal((fs.readFileSync(path.join(dir, 'g.dot'), 'utf8').match(/^-?\d+ \[label=/gm) ?? []).length, 10);
+  const j = spawnSync(bin, ['-continue', '-deadlock', '-json', 'Cont.tla'], { cwd: dir, encoding: 'utf8' });
+  const o = JSON.parse(j.stdout.trim().split('\n').pop()!);
+  assert.equal(o.status, 'ok');
+  assert.deepEqual(o.violations.map((v: { status: string; name: string }) => `${v.status} ${v.name}`), ['invariant-init NotSeven', 'invariant NotFiveOrThree', 'action-property NoJump', 'invariant NotThree']);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+test('without -continue the check stops at the first violation', () => {
+  const r = run();
   assert.equal(r.status, 12);
-  assert.match(r.stdout, /^Warning: the option -continue is not supported by everystate: the check stops at the first violation\.\n/);
+  assert.doesNotMatch(r.stdout, /Model checking completed/);
 });
 test("TLC and Java options without an effect on the result are accepted silently", () => {
   const r = run('-cleanup', '-metadir', 'x', '-fp', '3', '-Dfoo=bar', '-XX:+UseParallelGC', '-terse', '-nowarning', '-noTE', '-note', '-noTEBin', '-noGenerateSpecTEBin');

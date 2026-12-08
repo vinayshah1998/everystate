@@ -534,6 +534,7 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
     let (mut deadlock, mut tool, mut json) = (true, false, false);
     let mut dump: Option<Dump> = None;
     let mut workers: usize = 1;
+    let mut continue_search = false;
     let mut coverage = false;
     // EVERYSTATE_LNCHECK_FIRST: the number of expanded states at the first periodic liveness check (test hook)
     let mut lncheck = match std::env::var("EVERYSTATE_LNCHECK_FIRST").ok().and_then(|v| v.parse::<usize>().ok()) {
@@ -656,7 +657,8 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
                 return 0;
             }
             // TLC options that change what is checked or reported, and are not implemented
-            "-continue" | "-difftrace" | "-view" => ignored.push(a),
+            "-continue" => continue_search = true,
+            "-difftrace" | "-view" => ignored.push(a),
             "-dfid" | "-recover" | "-inv" | "-invlevel" | "-postCondition" => {
                 ignored.push(a);
                 i += 1;
@@ -744,7 +746,12 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
     } else if store_file.is_some() && workers > 1 {
         notes.push("Note: with a state store (-store) the search runs on one worker; -workers is not used.");
     }
-    let workers = if cfg!(target_arch = "wasm32") || sim.is_some() || store_file.is_some() { 1 } else { workers };
+    if continue_search && sim.is_some() {
+        notes.push("Note: -continue has no effect on -simulate, which stops at the first violation.");
+    } else if continue_search && workers > 1 {
+        notes.push("Note: with -continue the search runs on one worker; -workers is not used.");
+    }
+    let workers = if cfg!(target_arch = "wasm32") || sim.is_some() || store_file.is_some() || continue_search { 1 } else { workers };
     crate::eval::WORKERS.store(workers, std::sync::atomic::Ordering::Relaxed);
     let sources: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(vec![]));
     let cfg_text: RefCell<String> = RefCell::new(String::new());
@@ -897,7 +904,7 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
             return finish(151);
         }
     };
-    let (res, checker) = model_check(&model, CheckOptions { check_deadlock: deadlock && model.check_deadlock, record_graph: dump.is_some(), lncheck, par, store, coverage }, &mut events);
+    let (res, checker) = model_check(&model, CheckOptions { continue_search, check_deadlock: deadlock && model.check_deadlock, record_graph: dump.is_some(), lncheck, par, store, coverage }, &mut events);
     let first = events.first;
     if let Some(d) = &dump {
         if let Err(e) = write_dump(&model, &checker, d, &host) {
@@ -911,12 +918,19 @@ pub fn run_cli(argv: &[String], host: HostRef, library_paths: &[String]) -> i32 
         if let Some(lines) = checker.coverage().filter(|_| res.print_summary) {
             o.insert_str(o.len() - 1, &coverage_json(&lines));
         }
+        if continue_search {
+            let all: Vec<String> = checker.continued.borrow().iter().map(|c| result_json(&model, c, false)).collect();
+            o.insert_str(o.len() - 1, &format!(",\"violations\":[{}]", all.join(",")));
+        }
         host.print(&format!("{}\n", o));
         return exit_of(&res);
     }
     *rep.coverage.borrow_mut() = checker.coverage();
     if first {
         rep.msg(2189, 0, "Computing initial states...");
+    }
+    for c in checker.continued.borrow().iter() {
+        report(&rep, &model, c, t0);
     }
     report(&rep, &model, &res, t0);
     if res.exit == Some(1) {

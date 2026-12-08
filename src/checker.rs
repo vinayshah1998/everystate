@@ -93,6 +93,9 @@ impl Default for LnCheck {
 
 pub struct CheckOptions {
     pub check_deadlock: bool,
+    /// `-continue`: an invariant violated by a new state is recorded in `Checker::continued` and the
+    /// search goes on, successors of that state included, as TLC does
+    pub continue_search: bool,
     pub record_graph: bool,
     pub lncheck: LnCheck,
     /// parallel breadth-first search (`-workers N`, N > 1); None = one worker
@@ -903,6 +906,10 @@ pub struct Checker<'a> {
     /// state again only to print a counterexample, and `rebuild_trace` gets it back by taking the steps
     /// of the trace again. `state_at` gives the placeholder `empty` for a state that was released.
     pub(crate) lean: bool,
+    /// `-continue`: the invariant violations found, in the order found (`CheckOptions::continue_search`)
+    pub continued: RefCell<Vec<CheckResult>>,
+    /// `-continue`: an action property is violated by the step being checked; TLC reports the first only
+    step_broke: Cell<bool>,
     /// The search on ids: one per action property, None for one that is evaluated on every step.
     step_memo: std::cell::RefCell<Vec<Option<crate::stepmemo::StepMemo>>>,
     /// The search on ids: for every invariant its conjuncts (`stepmemo::conjuncts`), None for one that
@@ -1018,6 +1025,8 @@ impl<'a> Checker<'a> {
             rows: false,
             ext,
             lean: false,
+            continued: RefCell::new(vec![]),
+            step_broke: Cell::new(false),
             step_memo: Default::default(),
             inv_memo: Default::default(),
             inv_need: Default::default(),
@@ -2240,7 +2249,10 @@ impl<'a> Checker<'a> {
                         r.name = Some(inv.name.clone());
                         r.trace = one(id);
                         r.print_summary = false;
-                        return Some(r);
+                        if !self.opts.continue_search {
+                            return Some(r);
+                        }
+                        self.continued.borrow_mut().push(r);
                     }
                 }
             }
@@ -2430,9 +2442,13 @@ impl<'a> Checker<'a> {
     /// The action properties on the step from `s` (state `sid`) to `t` by action `ai`: None when they
     /// hold, else the result that ends the search. `new`: `t` is a new state, not yet in the queue count.
     fn step_holds(&self, s: &StateRef, t: &StateRef, sid: usize, ai: usize, id: i64, new: bool) -> Option<CheckResult> {
+        self.step_broke.set(false);
         self.model.implied_actions.iter().find_map(|p| self.step_holds_one(p, s, t, sid, ai, id, new))
     }
     fn step_holds_one(&self, p: &Pred, s: &StateRef, t: &StateRef, sid: usize, ai: usize, id: i64, new: bool) -> Option<CheckResult> {
+        if self.step_broke.get() {
+            return None;
+        }
         match self.eval_pred(p, s, Some(t)) {
             Err(e) => {
                 let text = format!("Evaluating action property {} failed.\n{}", p.name, self.describe_err(&e, true));
@@ -2446,6 +2462,12 @@ impl<'a> Checker<'a> {
                 let mut r = self.result("action-property");
                 r.name = Some(p.name.clone());
                 r.trace = Some(self.trace_plus(sid, t, ai, id));
+                if self.opts.continue_search {
+                    r.print_summary = false;
+                    self.continued.borrow_mut().push(r);
+                    self.step_broke.set(true);
+                    return None;
+                }
                 if new {
                     r.queue = r.queue.saturating_sub(1);
                 }
@@ -2468,6 +2490,7 @@ impl<'a> Checker<'a> {
     /// not found to hold, and gives what ends the search if it does not.
     pub(crate) fn step_holds_ids<T>(&self, s: &StateRef, fill: &dyn Fn(), t: Option<&StateRef>, buf: &mut StateRef, ids: (&[crate::hashcons::Id], &[crate::hashcons::Id], &crate::stepcache::Rows), fail: impl Fn(&Pred, &StateRef) -> Option<T>) -> Option<T> {
         let (cur, row, rows) = ids;
+        self.step_broke.set(false);
         let props = &self.model.implied_actions;
         let mut memo = self.step_memo.borrow_mut();
         if memo.len() != props.len() {
@@ -2789,6 +2812,13 @@ impl<'a> Checker<'a> {
             if let Some(Err(e)) = r.trace.as_mut().map(|t| self.rebuild_trace(t)) {
                 r = self.error(format!("The counterexample could not be rebuilt.\n{}", self.describe_err(&e, false)), None);
             }
+            let mut continued = self.continued.take();
+            for c in &mut continued {
+                if let Some(Err(e)) = c.trace.as_mut().map(|t| self.rebuild_trace(t)) {
+                    r = self.error(format!("The counterexample could not be rebuilt.\n{}", self.describe_err(&e, false)), None);
+                }
+            }
+            self.continued.replace(continued);
         }
         if let (true, Some((lvl, stuck)), Some(tr)) = (self.cover.is_some(), failed_at, &r.trace) {
             // an evaluation error: TLC printed the behaviour before its second pass, up to the state
@@ -3253,10 +3283,14 @@ impl<'a> Checker<'a> {
                                 let mut r = self.result("invariant");
                                 r.name = Some(inv.name.clone());
                                 r.trace = Some(self.trace_plus(sid, &t, ai, id));
-                                if in_model {
-                                    r.queue = r.queue.saturating_sub(1);
+                                if !self.opts.continue_search {
+                                    if in_model {
+                                        r.queue = r.queue.saturating_sub(1);
+                                    }
+                                    return r;
                                 }
-                                return r;
+                                r.print_summary = false;
+                                self.continued.borrow_mut().push(r);
                             }
                         }
                     }
